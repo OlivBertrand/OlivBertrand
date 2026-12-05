@@ -1,9 +1,11 @@
 {
   "name": "ty-bufala-mobile",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "scripts": {
-    "test:sync": "python3 tests/run_sync.py"
+    "test:unit": "node --test tests/assets.test.cjs tests/field-work.test.cjs tests/herd-overview.test.cjs tests/quality.test.cjs tests/reproduction.test.cjs tests/sync-local-edit.test.cjs tests/ui-kit.test.cjs",
+    "test:sync": "node tools/test-http.cjs",
+    "test": "npm run test:unit && npm run test:sync"
   },
   "devDependencies": {
     "fake-indexeddb": "6.2.5",

@@ -63,6 +63,8 @@
   }
   function validateAnimalCategory(a, today) {
     if (!a || typeof a!=='object') return 'Fiche animal invalide.';
+    const groups={bufflonnes:'F',genisses:'F',taureaux:'M',taurillons:'M'};
+    if(a.herdCategory&&groups[a.herdCategory]!==a.sex)return 'Le groupe choisi doit correspondre au sexe de l’animal.';
     const production=a.productionStatus||'', repro=a.reproductiveStatus||'', role=a.maleRole||'';
     if(!['','lactating','dry'].includes(production)) return 'État de lactation non reconnu.';
     if(!['','heifer','calved'].includes(repro)) return 'Statut de reproduction non reconnu.';
@@ -70,6 +72,7 @@
     if (a.sex!=='F' && (production || repro)) return 'Lactation ou génisse : sélectionner une femelle.';
     if (a.sex!=='M' && role) return 'Le statut de taureau concerne seulement les mâles.';
     if (repro==='heifer' && (production || a.lastCalving)) return 'Une génisse ne peut pas être déclarée en lactation, tarie ou avoir déjà vêlé.';
+    if(a.herdCategory==='genisses'&&(production||a.lastCalving||repro==='calved'))return 'Une femelle ayant vêlé ou en lactation appartient aux bufflonnes.';
     const age=ageMonths(a.birthDate,today);
     if (age!==null && age<12 && production) return 'Un jeune animal de moins de 12 mois ne peut pas être déclaré en lactation ou tari.';
     if (a.productionStatusDate && !validDate(a.productionStatusDate)) return 'Date du statut de lactation incorrecte.';

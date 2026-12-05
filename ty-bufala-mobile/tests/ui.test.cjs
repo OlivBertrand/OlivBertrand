@@ -1,9 +1,10 @@
+const TEST_BASE_URL=process.env.TEST_BASE_URL||'http://127.0.0.1:8000';
 const {test}=require('node:test');const assert=require('node:assert/strict');
 const {JSDOM}=require('jsdom');const {IDBFactory}=require('fake-indexeddb');const fs=require('node:fs'),path=require('node:path');
 const base=path.join(__dirname,'..');
 const wait=async(fn,label)=>{for(let i=0;i<500;i++){if(fn())return;await new Promise(r=>setTimeout(r,10));}throw new Error('UI timeout: '+label)};
-test('DOM: five lots, direct collective classification, exact mother, history and existing features',async()=>{
- const dom=new JSDOM(fs.readFileSync(path.join(base,'index.html'),'utf8'),{url:'http://127.0.0.1:8000/',runScripts:'outside-only',pretendToBeVisual:true});const w=dom.window;let cookie='',chain=Promise.resolve();
+test('Legacy engine compatibility: collective classification, exact mother, history and sales',async()=>{
+ const dom=new JSDOM(fs.readFileSync(path.join(base,'index.html'),'utf8'),{url:TEST_BASE_URL+'/',runScripts:'outside-only',pretendToBeVisual:true});const w=dom.window;let cookie='',chain=Promise.resolve();
  Object.defineProperty(w,'indexedDB',{value:new IDBFactory()});Object.defineProperty(w.navigator,'locks',{value:{request(_name,fn){const next=chain.then(fn);chain=next.catch(()=>{});return next;}}});
  w.fetch=async(url,options={})=>{const response=await fetch(new URL(url,w.location.href),{...options,headers:{...options.headers,Cookie:cookie}});if(response.headers.get('set-cookie'))cookie=response.headers.get('set-cookie').split(';')[0];return response;};
  w.scrollTo=()=>{};w.confirm=()=>true;w.setInterval=()=>1;w.structuredClone=structuredClone;
