@@ -63,3 +63,37 @@ test('departure corrections update the same event and never reopen old membershi
  assert.equal(changes[1].data.exitDate,'2026-12-02');assert.equal(changes[1].data.status,'sorti');assert.equal(JSON.stringify({a,e}),before);
  assert.throws(()=>field.departureCorrection({...a,status:'present'},e,today,'meat','',today,'stamp'),/plus l’état actuel/);
 });
+
+
+test('an import timestamp cannot resurrect a forecast after an empty or doubtful diagnosis',()=>{
+ const scan={id:'TEST-ONLY-EMPTY',animalId:'f',type:'Échographie',date:'2026-11-01',confirmation:'confirmed',result:'negative'};
+ const original=JSON.stringify(female);
+ for(const stamp of ['', '2026-10-01', '2026-11-30'])for(const result of ['negative','uncertain']){
+  const a={...female,expectedCalving:'2027-03-13',expectedCalvingRecordedAt:stamp,lastCalving:'2026-03-13'};
+  assert.equal(field.estimate(a,[{...scan,result}],today),null);
+ }
+ assert.equal(JSON.stringify(female),original);
+});
+
+test('only a new dated mating or positive scan restarts the estimate after a negative diagnosis',()=>{
+ const scan={id:'TEST-ONLY-EMPTY',animalId:'f',type:'Échographie',date:'2026-11-01',confirmation:'confirmed',result:'negative'};
+ const a={...female,expectedCalving:'2027-03-13',expectedCalvingRecordedAt:'2026-11-30'};
+ for(const matingDate of ['2026-10-15','2026-11-01','2026-11-15']){
+  const value=field.estimate({...a,matingDate},[scan],today);
+  assert.equal(value?.date??null,matingDate>'2026-11-01'?'2027-09-15':null);
+ }
+ const mating={id:'TEST-ONLY-MATING',animalId:'f',type:'Saillie naturelle',date:'2026-11-15',confirmation:'confirmed'};
+ assert.equal(field.estimate(a,[scan,mating],today).eventId,mating.id);
+ const positive={...scan,id:'TEST-ONLY-POSITIVE',date:'2026-11-20',result:'positive',gestationWeeks:4};
+ assert.equal(field.estimate(a,[scan,positive],today).date,'2027-08-23');
+ assert.equal(field.estimate(a,[{...scan,date:positive.date},positive],today),null);
+});
+
+test('cancelled future unconfirmed and unrelated findings keep a source forecast',()=>{
+ const a={...female,expectedCalving:'2027-03-13',expectedCalvingRecordedAt:'2026-11-30'};
+ const scan={id:'TEST-ONLY-EMPTY',animalId:'f',type:'Échographie',date:'2026-11-01',confirmation:'confirmed',result:'negative'};
+ for(const changes of [{cancelled:true},{date:'2027-01-01'},{confirmation:'uncertain'},{dateUnknown:true},{animalId:'TEST-ONLY-OTHER'}]){
+  assert.equal(field.estimate(a,[{...scan,...changes}],today).date,'2027-03-13');
+ }
+ assert.equal(field.estimate({...a,expectedCalvingRecordedAt:''},[{...scan,type:'Vêlage'}],today),null);
+});

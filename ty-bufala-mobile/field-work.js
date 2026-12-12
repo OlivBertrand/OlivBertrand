@@ -33,13 +33,18 @@
  function estimate(a,events,today){
   if(a.sex!=='F')return null;
   const known=factEstimate(a,events,today);if(known)return known;
+  const diagnosis=e=>['Échographie','Diagnostic de gestation'].includes(e.type);
+  const ending=e=>['Vêlage','Avortement','Naissance de veau mort-né'].includes(e.type)||diagnosis(e)&&e.result!=='positive';
+  const endings=events.filter(e=>e.animalId===a.id&&!e.cancelled&&e.confirmation==='confirmed'&&!e.dateUnknown&&validDay(e.date)&&e.date<=today&&ending(e));
   let expected=a.expectedCalving,reference=a.expectedCalvingRecordedAt||'',source='Date prévue saisie — gestation à confirmer';
+  // Une date d'import ne constitue pas un nouveau fait de reproduction.
+  if(endings.some(diagnosis))expected=null;
   if(!validDay(expected)){
    if(!validDay(a.matingDate)||a.matingDate>today||(a.lastCalving&&a.matingDate<=a.lastCalving))return null;
    expected=kit.calendarMonths(a.matingDate,10);reference=a.matingDate;source='Mise à reproduction renseignée — gestation à confirmer';
   }
   if(a.lastCalving&&expected<=a.lastCalving)return null;
-  if(reference&&events.some(e=>e.animalId===a.id&&!e.cancelled&&e.confirmation==='confirmed'&&!e.dateUnknown&&validDay(e.date)&&e.date<=today&&e.date>=reference&&(['Vêlage','Avortement','Naissance de veau mort-né'].includes(e.type)||['Échographie','Diagnostic de gestation'].includes(e.type)&&e.result!=='positive')))return null;
+  if(endings.length&&(!reference||endings.some(e=>e.date>=reference)))return null;
   return {date:expected,earliest:expected,latest:expected,source,eventId:'source_'+a.id,approximate:true,gestationMonths:10,unconfirmed:true};
  }
  function categoryPlan(animals,events,ids,target,today){
