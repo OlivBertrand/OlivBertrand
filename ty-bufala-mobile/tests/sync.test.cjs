@@ -1,3 +1,4 @@
+const TEST_BASE_URL=process.env.TEST_BASE_URL||'http://127.0.0.1:8000';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {IDBFactory}=require('fake-indexeddb');
@@ -8,9 +9,9 @@ let online=true,chain=Promise.resolve();
 Object.defineProperty(globalThis,'navigator',{value:{get onLine(){return online},locks:{request(_name,fn){const next=chain.then(fn);chain=next.catch(()=>{});return next;}}},configurable:true});
 async function database(){const factory=new IDBFactory();return new Promise((resolve,reject)=>{const r=factory.open('device',2);r.onupgradeneeded=()=>{for(const k of ['animals','events','sales','labelDefinitions','animalLabelAssignments','herdGroups','animalGroupAssignments','outbox','meta','conflicts'])r.result.createObjectStore(k,{keyPath:'id'});};r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});}
 async function device(username){
- const response=await fetch('http://127.0.0.1:8000/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password:'local-test-only-password'})});assert.equal(response.status,200);
+ const response=await fetch(TEST_BASE_URL+'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password:'local-test-only-password'})});assert.equal(response.status,200);
  const session=await response.json(),cookie=response.headers.get('set-cookie').split(';')[0];const cloud=new CloudSync(await database(),session.user,session.csrf);
- cloud.request=async(path,options={})=>{const r=await fetch('http://127.0.0.1:8000/api/'+path,{...options,headers:{Cookie:cookie,'Content-Type':'application/json','X-CSRF-Token':cloud.csrf,...options.headers}});const data=await r.json();if(!r.ok){const error=new Error(data.error);error.status=r.status;error.details=data;throw error;}return data;};await cloud.run();return cloud;
+ cloud.request=async(path,options={})=>{const r=await fetch(TEST_BASE_URL+'/api/'+path,{...options,headers:{Cookie:cookie,'Content-Type':'application/json','X-CSRF-Token':cloud.csrf,...options.headers}});const data=await r.json();if(!r.ok){const error=new Error(data.error);error.status=r.status;error.details=data;throw error;}return data;};await cloud.run();return cloud;
 }
 
 test('two accounts, offline recovery, conflicts, durable replay, read-only and API cache isolation',async()=>{
@@ -81,4 +82,41 @@ test('incomplete receipts never remove an offline batch',async()=>{
  const record=(await a.all('animals'))[0];await a.save([{kind:'animals',data:{...record,notes:'receipt guard'}}]);
  const batch=(await a.all('outbox'))[0];await assert.rejects(a.accept(batch,[]),/Accusés incomplets/);
  assert.equal((await a.all('outbox')).length,1);online=true;await a.run();assert.equal((await a.all('outbox')).length,0);
+});
+test('offline catalogue sale keeps Windows identity through local restart and replay',async()=>{
+ const phone=await device('suzanna');await phone.run();
+ const catalogue=(await phone.all('meta')).find(x=>x.id==='salesCatalogue').value;
+ const product=catalogue.products.find(p=>p.ready&&p.inputMode!=='amount');assert.ok(product);
+ online=false;
+ try{
+  await phone.save([{kind:'sales',data:{id:'sale_offline_catalogue',date:'2026-11-17',channel:'À la ferme',paymentMethod:'Espèces',
+   lines:[{catalogueId:product.id,catalogueVersion:catalogue.version,catalogueSource:catalogue.sourceId,productId:product.productId,
+    product:product.name,unit:product.unit,vatRate:product.vatRate,quantityMilli:2000,unitPriceCents:505,totalCents:1010}]}}]);
+  assert.equal((await phone.all('sales')).find(s=>s.id==='sale_offline_catalogue')._sync,'pending');
+  const restarted=new CloudSync(phone.db,phone.user,phone.csrf);restarted.request=phone.request.bind(phone);
+  online=true;await restarted.run();assert.equal(restarted.error,'');
+  const received=(await restarted.all('sales')).find(s=>s.id==='sale_offline_catalogue');
+  assert.equal(received._sync,'shared');assert.equal(received.syncState,'pending');assert.equal(received.totalCents,1010);
+  assert.equal(received.lines[0].catalogueId,product.id);assert.equal(received.lines[0].productId,product.productId);
+  assert.equal(received.lines[0].netCents+received.lines[0].vatCents,1010);
+  await restarted.run();assert.equal((await restarted.all('sales')).filter(s=>s.id==='sale_offline_catalogue').length,1);
+ }finally{online=true;}
+});
+
+test('collective action over one API batch resumes a lost response without losing or duplicating animals',async()=>{
+ const phone=await device('alice');online=false;
+ const plans=Array.from({length:63},(_,i)=>[
+  {kind:'animals',data:{id:'bulk_test_'+i,earTag:'TEST-BULK-'+i,sex:'F',status:'present',birthDate:'2024-01-01',herdCategory:'genisses',reproductiveStatus:'heifer'}},
+  {kind:'events',data:{id:'bulk_event_'+i,animalId:'bulk_test_'+i,type:'Observation',date:'2026-12-01',confirmation:'confirmed',description:'TEST ONLY collective action'}}
+ ]);
+ await phone.savePlans(plans);const queued=(await phone.all('outbox')).sort((a,b)=>a.order-b.order);assert.deepEqual(queued.map(b=>b.operations.length),[100,26]);
+ const request=phone.request.bind(phone);let lost=false;
+ phone.request=async(path,options)=>{const r=await request(path,options);if(path==='sync'&&!lost){lost=true;throw Error('TEST ONLY lost response');}return r;};
+ online=true;await phone.run();assert.equal((await phone.all('outbox')).length,2);
+ const restarted=new CloudSync(phone.db,phone.user,phone.csrf);restarted.request=request;await restarted.run();
+ assert.equal(restarted.error,'');assert.equal((await restarted.all('outbox')).length,0);
+ for(let i=0;i<63;i++){
+  const a=await restarted.request('record/animals/bulk_test_'+i),e=await restarted.request('record/events/bulk_event_'+i);
+  assert.equal(a.data.revision,1);assert.equal(e.data.revision,1);assert.equal(e.data.animalId,a.data.id);
+ }
 });

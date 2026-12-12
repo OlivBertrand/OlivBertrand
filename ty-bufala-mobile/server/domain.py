@@ -2,10 +2,12 @@
 import json
 import hashlib
 import re
+import math
 from datetime import date
 from .store import canonical, utcnow
 
 KINDS = ('animals', 'events', 'sales', 'labelDefinitions', 'animalLabelAssignments', 'herdGroups', 'animalGroupAssignments')
+HERD_CATEGORIES = {'bufflonnes':'F','genisses':'F','taureaux':'M','taurillons':'M'}
 
 
 class Rejected(Exception):
@@ -44,6 +46,11 @@ def validate(db, kind, data, old):
             raise Rejected('Cette identification appartient déjà à un animal.', 409, code='duplicate_tag')
         if data.get('sex', '') not in ('F', 'M', '') or data.get('status') not in ('present', 'sorti', 'archive'):
             raise Rejected('Sexe ou statut invalide.')
+        group=data.get('herdCategory')
+        if group not in ('',None) and (not isinstance(group,str) or group not in HERD_CATEGORIES or HERD_CATEGORIES[group]!=data.get('sex')):
+            raise Rejected('Le groupe doit correspondre au sexe : bufflonnes, génisses, taureaux ou taurillons.')
+        if 'identificationPending' in data and type(data['identificationPending']) is not bool:
+            raise Rejected('Identification provisoire invalide.')
         production=data.get('productionStatus') or ''
         reproduction=data.get('reproductiveStatus') or ''
         male_role=data.get('maleRole') or ''
@@ -55,7 +62,10 @@ def validate(db, kind, data, old):
             raise Rejected('Le statut de taureau exige un animal mâle.')
         if reproduction == 'heifer' and (production or data.get('lastCalving')):
             raise Rejected('Une génisse ne peut pas être en lactation, tarie ou avoir déjà vêlé.')
+        if group=='genisses' and (production or data.get('lastCalving') or reproduction=='calved'):
+            raise Rejected('Une femelle ayant vêlé ou en lactation appartient aux bufflonnes.')
         valid_date(data.get('productionStatusDate'), 'productionStatusDate')
+        valid_date(data.get('expectedCalvingRecordedAt'), 'expectedCalvingRecordedAt')
         if production and data.get('birthDate'):
             born=date.fromisoformat(data['birthDate'])
             today=date.today()
@@ -64,6 +74,8 @@ def validate(db, kind, data, old):
                 raise Rejected('Un animal de moins de 12 mois ne peut pas être en lactation ou tari.')
         if data.get('birthDate') and data['birthDate'] > date.today().isoformat():
             raise Rejected('Une naissance future ne peut pas être enregistrée comme réelle.')
+        if data.get('expectedCalving') and data.get('sex')!='F':
+            raise Rejected('Une prévision de vêlage concerne une femelle.')
         if data.get('exitDate') and data.get('birthDate') and data['exitDate'] < data['birthDate']:
             raise Rejected('La sortie précède la naissance.')
         if data.get('status') == 'sorti' and not data.get('exitDate'):
@@ -111,8 +123,11 @@ def validate(db, kind, data, old):
             seen.add(parent['id'])
             pending.extend((parent.get(prefix+'Id'), parent.get(prefix+'Tag')) for prefix in ('mother','father'))
     elif kind == 'events':
-        if not db.execute('SELECT id FROM records WHERE kind=? AND id=?', ('animals', data.get('animalId'))).fetchone():
+        animal=db.execute('SELECT data FROM records WHERE kind=? AND id=?', ('animals', data.get('animalId'))).fetchone()
+        if not animal:
             raise Rejected('Animal de cet événement introuvable.')
+        if not data.get('cancelled') and data.get('type') in ('Échographie','Diagnostic de gestation','Vêlage','Tarissement','Mise en lactation') and json.loads(animal['data']).get('sex')!='F':
+            raise Rejected('Cet événement concerne uniquement une femelle identifiée comme telle.')
         if not data.get('type'):
             raise Rejected('Type d’événement obligatoire.')
         if not data.get('date') and not data.get('dateUnknown'):
@@ -123,6 +138,11 @@ def validate(db, kind, data, old):
             raise Rejected('Niveau de confirmation invalide.')
         if data.get('type') in ('Échographie', 'Diagnostic de gestation') and data.get('confirmation') == 'confirmed' and data.get('result') not in ('positive', 'negative', 'uncertain'):
             raise Rejected('Résultat du diagnostic obligatoire : pleine, vide ou indéterminé.')
+        weeks,margin=data.get('gestationWeeks'),data.get('gestationMarginWeeks')
+        if weeks not in ('',None) and (type(weeks) not in (int,float) or not math.isfinite(weeks) or not 0<weeks<=52):
+            raise Rejected('Vérifier l’âge de gestation en semaines.')
+        if margin not in ('',None) and (type(margin) not in (int,float) or not math.isfinite(margin) or weeks in ('',None) or not 0<=margin<=weeks):
+            raise Rejected('La marge doit rester comprise entre zéro et l’âge de gestation.')
         if data.get('bullId'):
             bull = db.execute("SELECT data FROM records WHERE kind='animals' AND id=?", (data['bullId'],)).fetchone()
             if not bull or json.loads(bull['data']).get('sex') != 'M':
@@ -167,6 +187,8 @@ def validate(db, kind, data, old):
             raise Rejected('Date de vente obligatoire.')
         total = 0
         for line in data['lines']:
+            from .sales_catalogue import bind_line
+            bind_line(db, line)
             qty, price = line.get('quantityMilli'), line.get('unitPriceCents')
             if type(qty) is not int or type(price) is not int or not 0 < qty <= 10**9 or not 0 <= price <= 10**9:
                 raise Rejected('Quantité ou prix invalide.')
@@ -184,7 +206,7 @@ def validate(db, kind, data, old):
         if total > 10**12:
             raise Rejected('Montant total trop élevé.')
         data['totalCents'] = total
-        # Only a verified Windows bridge may acknowledge integration. None is enabled yet.
+        # Receipt is separate metadata, never trusted from phone-editable fields.
         data['syncState'] = 'pending'
         data.pop('windowsReceipt', None)
     if old:
